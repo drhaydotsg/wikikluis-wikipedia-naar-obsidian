@@ -37,6 +37,7 @@ import {
   buildObsidianUri,
   formatBytes,
   supportsDirectoryPicker,
+  type ConnectedDirectory,
   type ObsidianVaultAnalytics,
   type ScannedNoteMeta,
 } from '../utils/vaultExport';
@@ -165,7 +166,7 @@ function useAnimatedCounter(target: number, durationMs = 520): number {
 interface ObsidianDashboardProps {
   analytics: ObsidianVaultAnalytics | null;
   isScanning: boolean;
-  connectedDir: FileSystemDirectoryHandle | null;
+  connectedDir: ConnectedDirectory | null;
   hasGeneratedVaults: boolean;
   onConnectDirectory: () => Promise<void>;
   onUploadFolder: (files: FileList) => Promise<void>;

@@ -18,6 +18,7 @@
     },
     "files": [
       "main.cjs",
+      "preload.cjs",
       "offline.html",
       "build/**/*"
     ],
@@ -28,6 +29,11 @@
       {
         "from": "app-dist",
         "to": "app-dist",
+        "filter": ["**/*"]
+      },
+      {
+        "from": "build",
+        "to": "build",
         "filter": ["**/*"]
       }
     ],

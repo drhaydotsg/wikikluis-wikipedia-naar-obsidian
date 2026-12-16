@@ -1,6 +1,73 @@
 import JSZip from 'jszip';
 import type {VaultResult} from '../types/vault';
 
+export interface DesktopDirectoryHandle {
+  kind: 'desktop-dir';
+  path: string;
+  name: string;
+}
+
+export type ConnectedDirectory = FileSystemDirectoryHandle | DesktopDirectoryHandle;
+
+interface WikiKluisDesktopBridge {
+  isDesktop: boolean;
+  pickDirectory: () => Promise<{path: string; name: string} | null>;
+  verifyDirectory: (dirPath: string) => Promise<{path: string; name: string} | null>;
+  scanDirectory: (dirPath: string) => Promise<string[]>;
+  analyzeDirectory: (dirPath: string) => Promise<{
+    vaultName: string;
+    rawNotes: Array<{
+      path: string;
+      name: string;
+      content: string;
+      byteSize: number;
+      lastModified: number;
+    }>;
+  }>;
+  writeVaultToDirectory: (payload: {
+    dirPath: string;
+    rootFolder: string;
+    files: Array<{path: string; content: string; skippedExisting?: boolean}>;
+    masterIndexMd: string | null;
+    useSubfolder: boolean;
+    skipExisting: boolean;
+  }) => Promise<{filesWritten: number; filesSkipped: number}>;
+  writeRootMarkdown: (payload: {
+    dirPath: string;
+    fileName: string;
+    content: string;
+  }) => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    wikikluisDesktop?: WikiKluisDesktopBridge;
+  }
+}
+
+export function isDesktopApp(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (Boolean(window.wikikluisDesktop?.isDesktop) ||
+      /Electron\//i.test(navigator.userAgent))
+  );
+}
+
+export function isDesktopDirectoryHandle(
+  dir: ConnectedDirectory | null | undefined,
+): dir is DesktopDirectoryHandle {
+  return Boolean(dir && dir.kind === 'desktop-dir' && 'path' in dir);
+}
+
+export async function restoreDesktopDirectory(
+  savedPath: string,
+): Promise<DesktopDirectoryHandle | null> {
+  if (!window.wikikluisDesktop?.verifyDirectory || !savedPath) return null;
+  const verified = await window.wikikluisDesktop.verifyDirectory(savedPath);
+  if (!verified) return null;
+  return {kind: 'desktop-dir', path: verified.path, name: verified.name};
+}
+
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
@@ -173,10 +240,24 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 export function supportsDirectoryPicker(): boolean {
-  return typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+  if (typeof window === 'undefined') return false;
+  if (window.wikikluisDesktop?.isDesktop) return true;
+  return 'showDirectoryPicker' in window;
 }
 
-export async function pickObsidianDirectory(): Promise<FileSystemDirectoryHandle> {
+export async function pickObsidianDirectory(): Promise<ConnectedDirectory> {
+  if (window.wikikluisDesktop?.isDesktop) {
+    const picked = await window.wikikluisDesktop.pickDirectory();
+    if (!picked) {
+      throw new Error('Mapselectie geannuleerd.');
+    }
+    return {
+      kind: 'desktop-dir',
+      path: picked.path,
+      name: picked.name,
+    };
+  }
+
   const picker = (window as unknown as {
     showDirectoryPicker?: (opts?: {
       id?: string;
@@ -208,10 +289,17 @@ export async function pickObsidianDirectory(): Promise<FileSystemDirectoryHandle
  * (skipping .obsidian / .git / .trash folders) up to safe limits.
  */
 export async function scanObsidianDirectory(
-  baseDir: FileSystemDirectoryHandle,
+  baseDir: ConnectedDirectory,
   maxDepth = 5,
   maxNotes = 2500,
 ): Promise<string[]> {
+  if (isDesktopDirectoryHandle(baseDir)) {
+    if (!window.wikikluisDesktop?.scanDirectory) {
+      throw new Error('Desktop-mapscan is niet beschikbaar.');
+    }
+    return window.wikikluisDesktop.scanDirectory(baseDir.path);
+  }
+
   const titles = new Set<string>();
 
   async function walk(dir: FileSystemDirectoryHandle, depth: number): Promise<void> {
@@ -243,13 +331,32 @@ export async function scanObsidianDirectory(
 }
 
 export async function writeVaultToConnectedDirectory(
-  baseDir: FileSystemDirectoryHandle,
+  baseDir: ConnectedDirectory,
   vault: VaultResult,
   allVaults: VaultResult[],
   options?: {useSubfolder?: boolean; skipExisting?: boolean},
 ): Promise<{filesWritten: number; filesSkipped: number}> {
   const useSubfolder = options?.useSubfolder ?? true;
   const skipExisting = options?.skipExisting ?? true;
+
+  if (isDesktopDirectoryHandle(baseDir)) {
+    if (!window.wikikluisDesktop?.writeVaultToDirectory) {
+      throw new Error('Desktop-mapschrijven is niet beschikbaar.');
+    }
+    return window.wikikluisDesktop.writeVaultToDirectory({
+      dirPath: baseDir.path,
+      rootFolder: vault.rootFolder,
+      files: vault.files.map((f) => ({
+        path: f.path,
+        content: f.content,
+        skippedExisting: f.skippedExisting,
+      })),
+      masterIndexMd:
+        allVaults.length > 0 ? buildMasterIndexMarkdown(allVaults) : null,
+      useSubfolder,
+      skipExisting,
+    });
+  }
 
   const wikiRoot = useSubfolder
     ? await baseDir.getDirectoryHandle('Wikipedia NL', {create: true})
@@ -525,10 +632,22 @@ function buildAnalyticsFromRawNotes(
 }
 
 export async function analyzeObsidianDirectory(
-  baseDir: FileSystemDirectoryHandle,
+  baseDir: ConnectedDirectory,
   maxDepth = 5,
   maxReadNotes = 750,
 ): Promise<ObsidianVaultAnalytics> {
+  if (isDesktopDirectoryHandle(baseDir)) {
+    if (!window.wikikluisDesktop?.analyzeDirectory) {
+      throw new Error('Desktop-kluisanalyse is niet beschikbaar.');
+    }
+    const res = await window.wikikluisDesktop.analyzeDirectory(baseDir.path);
+    return buildAnalyticsFromRawNotes(
+      res.vaultName,
+      'directory-handle',
+      res.rawNotes,
+    );
+  }
+
   const rawNotes: RawNoteInput[] = [];
 
   async function walk(
@@ -690,10 +809,22 @@ export function buildObsidianDashboardMarkdown(
 }
 
 export async function writeMarkdownFileToVaultRoot(
-  baseDir: FileSystemDirectoryHandle,
+  baseDir: ConnectedDirectory,
   fileName: string,
   content: string,
 ): Promise<void> {
+  if (isDesktopDirectoryHandle(baseDir)) {
+    if (!window.wikikluisDesktop?.writeRootMarkdown) {
+      throw new Error('Desktop-bestand schrijven is niet beschikbaar.');
+    }
+    await window.wikikluisDesktop.writeRootMarkdown({
+      dirPath: baseDir.path,
+      fileName,
+      content,
+    });
+    return;
+  }
+
   const fileHandle = await baseDir.getFileHandle(fileName, {create: true});
   const writable = await fileHandle.createWritable();
   await writable.write(content);

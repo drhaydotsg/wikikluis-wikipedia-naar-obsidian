@@ -220,6 +220,7 @@ async function fetchWikiJson(params: Record<string, string>): Promise<any> {
           'User-Agent': WIKI_USER_AGENT,
           Accept: 'application/json',
         },
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (res.status === 429 || res.status === 503) {
@@ -513,6 +514,16 @@ function formatFriendlyError(err: unknown): string {
   }
   if (raw.includes('RESOURCE_EXHAUSTED') || (raw.includes('429') && !raw.includes('Wikipedia'))) {
     return 'Het AI-verzoeklimiet is tijdelijk bereikt (429). Probeer het over een moment opnieuw.';
+  }
+  if (
+    raw.includes('fetch failed') ||
+    raw.includes('ENOTFOUND') ||
+    raw.includes('EAI_AGAIN') ||
+    raw.includes('ECONNREFUSED') ||
+    raw.includes('TimeoutError') ||
+    raw.includes('aborted due to timeout')
+  ) {
+    return 'Kon geen verbinding maken met nl.wikipedia.org. Controleer je internetverbinding en probeer opnieuw.';
   }
   return raw;
 }

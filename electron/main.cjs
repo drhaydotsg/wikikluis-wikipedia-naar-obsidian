@@ -1,5 +1,14 @@
-const {app, BrowserWindow, Menu, dialog, shell} = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  ipcMain,
+  nativeImage,
+  shell,
+} = require('electron');
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const path = require('node:path');
 
 const PREFERRED_PORTS = [43120, 43121, 43122, 0];
@@ -8,6 +17,7 @@ let mainWindow = null;
 let activeServer = null;
 let localOrigin = null;
 let localUrl = null;
+let authorizedFoldersCache = null;
 
 function isSafeExternalUrl(rawUrl) {
   try {
@@ -16,6 +26,91 @@ function isSafeExternalUrl(rawUrl) {
   } catch {
     return false;
   }
+}
+
+function getAuthorizedFoldersFile() {
+  return path.join(app.getPath('userData'), 'authorized-folders.json');
+}
+
+function loadAuthorizedFolders() {
+  if (authorizedFoldersCache) return authorizedFoldersCache;
+  const set = new Set();
+  try {
+    const file = getAuthorizedFoldersFile();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const p of parsed) {
+          if (typeof p === 'string' && p.trim()) {
+            set.add(path.resolve(p));
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupt cache file
+  }
+  authorizedFoldersCache = set;
+  return set;
+}
+
+function authorizeFolder(dirPath) {
+  const resolved = path.resolve(dirPath);
+  const set = loadAuthorizedFolders();
+  set.add(resolved);
+  try {
+    fs.mkdirSync(app.getPath('userData'), {recursive: true});
+    fs.writeFileSync(
+      getAuthorizedFoldersFile(),
+      JSON.stringify(Array.from(set), null, 2),
+      'utf8',
+    );
+  } catch {
+    // Non-fatal
+  }
+  return resolved;
+}
+
+function assertAuthorizedFolder(dirPath) {
+  if (typeof dirPath !== 'string' || !dirPath.trim()) {
+    throw new Error('Ongeldig mappad.');
+  }
+  const resolved = path.resolve(dirPath);
+  const set = loadAuthorizedFolders();
+  if (!set.has(resolved)) {
+    throw new Error(
+      'Deze map is niet geautoriseerd. Kies de map opnieuw via Koppel Obsidian-map.',
+    );
+  }
+  return resolved;
+}
+
+function sanitizeRelativeSegments(relPath) {
+  const parts = String(relPath || '')
+    .split(/[\\/]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error('Leeg bestandspad.');
+  }
+  for (const part of parts) {
+    if (part === '.' || part === '..') {
+      throw new Error('Ongeldig relatieve padverwijzing.');
+    }
+  }
+  return parts;
+}
+
+function ensureInsideBase(baseDir, targetPath) {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (
+    resolvedTarget !== resolvedBase &&
+    !resolvedTarget.startsWith(resolvedBase + path.sep)
+  ) {
+    throw new Error('Bestandspad valt buiten de gekoppelde kluismap.');
+  }
+  return resolvedTarget;
 }
 
 function resolveAppDistPaths() {
@@ -28,6 +123,27 @@ function resolveAppDistPaths() {
     serverBundlePath: path.join(baseDir, 'server.cjs'),
     distDir: path.join(baseDir, 'dist'),
   };
+}
+
+function resolveAppIcon() {
+  const buildDir = app.isPackaged
+    ? path.join(process.resourcesPath, 'build')
+    : path.join(__dirname, 'build');
+
+  for (const candidate of [
+    path.join(buildDir, 'icon.png'),
+    path.join(buildDir, 'icon.ico'),
+    path.join(__dirname, 'build', 'icon.png'),
+    path.join(__dirname, 'build', 'icon.ico'),
+  ]) {
+    if (fs.existsSync(candidate)) {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) {
+        return img;
+      }
+    }
+  }
+  return undefined;
 }
 
 async function startEmbeddedServer() {
@@ -87,7 +203,185 @@ function loadErrorScreen(errorMessage) {
   });
 }
 
+function registerDesktopIpcHandlers() {
+  ipcMain.handle('wikikluis:pick-directory', async () => {
+    const win =
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow
+        : BrowserWindow.getFocusedWindow();
+    const res = await dialog.showOpenDialog(win || undefined, {
+      title: 'Kies je Obsidian-kluismap',
+      buttonLabel: 'Map koppelen',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths || res.filePaths.length === 0) {
+      return null;
+    }
+    const chosen = authorizeFolder(res.filePaths[0]);
+    return {
+      path: chosen,
+      name: path.basename(chosen) || chosen,
+    };
+  });
+
+  ipcMain.handle('wikikluis:verify-directory', async (_event, dirPath) => {
+    try {
+      const resolved = assertAuthorizedFolder(dirPath);
+      const stat = await fsp.stat(resolved);
+      if (!stat.isDirectory()) return null;
+      return {
+        path: resolved,
+        name: path.basename(resolved) || resolved,
+      };
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('wikikluis:scan-directory', async (_event, dirPath) => {
+    const baseDir = assertAuthorizedFolder(dirPath);
+    const titles = new Set();
+    const maxDepth = 5;
+    const maxNotes = 2500;
+
+    async function walk(currentDir, depth) {
+      if (depth > maxDepth || titles.size >= maxNotes) return;
+      let entries = [];
+      try {
+        entries = await fsp.readdir(currentDir, {withFileTypes: true});
+      } catch {
+        return;
+      }
+
+      for (const entry of entries) {
+        if (titles.size >= maxNotes) break;
+        if (entry.name.startsWith('.')) continue;
+        const fullPath = path.join(currentDir, entry.name);
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+          const baseName = entry.name.slice(0, -3).trim();
+          if (
+            baseName &&
+            !baseName.startsWith('_Overzicht') &&
+            !baseName.startsWith('00 - ')
+          ) {
+            titles.add(baseName);
+          }
+        } else if (entry.isDirectory()) {
+          await walk(fullPath, depth + 1);
+        }
+      }
+    }
+
+    await walk(baseDir, 0);
+    return Array.from(titles);
+  });
+
+  ipcMain.handle('wikikluis:analyze-directory', async (_event, dirPath) => {
+    const baseDir = assertAuthorizedFolder(dirPath);
+    const rawNotes = [];
+    const maxDepth = 5;
+    const maxReadNotes = 750;
+
+    async function walk(currentDir, prefix, depth) {
+      if (depth > maxDepth || rawNotes.length >= maxReadNotes) return;
+      let entries = [];
+      try {
+        entries = await fsp.readdir(currentDir, {withFileTypes: true});
+      } catch {
+        return;
+      }
+
+      for (const entry of entries) {
+        if (rawNotes.length >= maxReadNotes) break;
+        if (entry.name.startsWith('.')) continue;
+        const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const fullPath = path.join(currentDir, entry.name);
+
+        if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+          try {
+            const stat = await fsp.stat(fullPath);
+            const content =
+              stat.size <= 350_000 ? await fsp.readFile(fullPath, 'utf8') : '';
+            rawNotes.push({
+              path: relPath,
+              name: entry.name,
+              content,
+              byteSize: stat.size,
+              lastModified: stat.mtimeMs || Date.now(),
+            });
+          } catch {
+            // Skip unreadable note
+          }
+        } else if (entry.isDirectory()) {
+          await walk(fullPath, relPath, depth + 1);
+        }
+      }
+    }
+
+    await walk(baseDir, '', 0);
+    return {
+      vaultName: path.basename(baseDir) || 'Obsidian Kluis',
+      rawNotes,
+    };
+  });
+
+  ipcMain.handle('wikikluis:write-vault', async (_event, payload) => {
+    const baseDir = assertAuthorizedFolder(payload?.dirPath);
+    const useSubfolder = payload?.useSubfolder !== false;
+    const skipExisting = payload?.skipExisting !== false;
+    const rootFolderSegments = sanitizeRelativeSegments(payload?.rootFolder);
+
+    const wikiRoot = useSubfolder
+      ? ensureInsideBase(baseDir, path.join(baseDir, 'Wikipedia NL'))
+      : baseDir;
+    const topicDir = ensureInsideBase(
+      wikiRoot,
+      path.join(wikiRoot, ...rootFolderSegments),
+    );
+    await fsp.mkdir(topicDir, {recursive: true});
+
+    let filesWritten = 0;
+    let filesSkipped = 0;
+    const files = Array.isArray(payload?.files) ? payload.files : [];
+
+    for (const file of files) {
+      if (skipExisting && file?.skippedExisting) {
+        filesSkipped += 1;
+        continue;
+      }
+      const segs = sanitizeRelativeSegments(file?.path);
+      const targetPath = ensureInsideBase(topicDir, path.join(topicDir, ...segs));
+      await fsp.mkdir(path.dirname(targetPath), {recursive: true});
+      await fsp.writeFile(targetPath, String(file?.content ?? ''), 'utf8');
+      filesWritten += 1;
+    }
+
+    if (typeof payload?.masterIndexMd === 'string' && payload.masterIndexMd) {
+      const mocPath = ensureInsideBase(
+        wikiRoot,
+        path.join(wikiRoot, '00 - Wikipedia Hoofdoverzicht (MOC).md'),
+      );
+      await fsp.mkdir(path.dirname(mocPath), {recursive: true});
+      await fsp.writeFile(mocPath, payload.masterIndexMd, 'utf8');
+    }
+
+    return {filesWritten, filesSkipped};
+  });
+
+  ipcMain.handle('wikikluis:write-root-markdown', async (_event, payload) => {
+    const baseDir = assertAuthorizedFolder(payload?.dirPath);
+    const safeName = path.basename(String(payload?.fileName || '').trim());
+    if (!safeName || safeName === '.' || safeName === '..') {
+      throw new Error('Ongeldige bestandsnaam.');
+    }
+    const targetPath = ensureInsideBase(baseDir, path.join(baseDir, safeName));
+    await fsp.writeFile(targetPath, String(payload?.content ?? ''), 'utf8');
+  });
+}
+
 function createWindow(startupError = '') {
+  const windowIcon = resolveAppIcon();
+
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 880,
@@ -95,15 +389,20 @@ function createWindow(startupError = '') {
     minHeight: 640,
     title: 'WikiKluis — Wikipedia naar Obsidian',
     backgroundColor: '#111318',
-    icon: path.join(__dirname, 'build', 'icon.ico'),
+    ...(windowIcon ? {icon: windowIcon} : {}),
     autoHideMenuBar: false,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
     },
   });
+
+  if (windowIcon && typeof mainWindow.setIcon === 'function') {
+    mainWindow.setIcon(windowIcon);
+  }
 
   // Allow clipboard inside the local embedded origin
   mainWindow.webContents.session.setPermissionRequestHandler(
@@ -211,7 +510,7 @@ function createWindow(startupError = '') {
               title: 'WikiKluis — Offline-disclaimer',
               message: 'Zelfstandige desktop-app & internetgebruik',
               detail:
-                'WikiKluis draait zelfstandig op je eigen Windows-pc. Eerder opgeslagen kluizen en gekoppelde lokale Obsidian-mappen kun je offline lezen, doorzoeken, oefenen (Studiemodus), in de Kennisgraaf bekijken en exporteren.\n\nVoor het ophalen van nieuwe Nederlandse Wikipedia-artikelen, Vandaag op Wikipedia NL en onderwerpsuggesties is wel een actieve internetverbinding vereist.',
+                'WikiKluis draait zelfstandig op je eigen Windows-pc. Eerder opgeslagen kluizen en gekoppelde lokale Obsidian-mappen kun je offline lezen, doorzoeken, oefenen (Studiemodus), in de Kennisgraaf bekijken en exporteren.\n\nMet een actieve internetverbinding haal je live nieuwe Nederlandse Wikipedia-artikelen, Vandaag op Wikipedia NL en onderwerpsuggesties op.',
             });
           },
         },
@@ -232,6 +531,10 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  if (typeof app.setAppUserModelId === 'function') {
+    app.setAppUserModelId('app.wikikluis.desktop');
+  }
+
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -240,6 +543,8 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    registerDesktopIpcHandlers();
+
     let startupError = '';
     try {
       await startEmbeddedServer();

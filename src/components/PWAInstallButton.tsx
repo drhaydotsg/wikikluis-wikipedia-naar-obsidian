@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
+import {isDesktopApp} from '../utils/vaultExport';
 
 interface PWAInstallButtonProps {
   externalOpen?: boolean;
@@ -26,6 +27,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     usePWAInstall();
   const [internalOpen, setInternalOpen] = useState(false);
   const [isPrompting, setIsPrompting] = useState(false);
+  const desktopMode = isDesktopApp();
 
   const isOpen = internalOpen || externalOpen;
   const closeDialog = () => {
@@ -46,7 +48,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     }
   }
 
-  if (isStandalone && !externalOpen) {
+  if (desktopMode || (isStandalone && !externalOpen)) {
     return null;
   }
 

@@ -83,12 +83,15 @@ import {
   downloadCombinedVaultZip,
   downloadSingleMarkdownFile,
   formatBytes,
+  isDesktopDirectoryHandle,
   parseImportedVaultJson,
   pickObsidianDirectory,
+  restoreDesktopDirectory,
   scanObsidianDirectory,
   supportsDirectoryPicker,
   writeMarkdownFileToVaultRoot,
   writeVaultToConnectedDirectory,
+  type ConnectedDirectory,
   type ObsidianVaultAnalytics,
 } from './utils/vaultExport';
 
@@ -120,6 +123,7 @@ const STORAGE_KEYS = {
   settings: 'wikikluis_settings_v1',
   queue: 'wikikluis_queue_v1',
   vaults: 'wikikluis_vaults_v1',
+  desktopDirPath: 'wikikluis_desktop_dir_v1',
 };
 
 const BASIC_ENCYCLOPEDIA_TOPICS = [
@@ -351,7 +355,7 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Connected Obsidian local directory handle + scanned existing notes
-  const [connectedDir, setConnectedDir] = useState<FileSystemDirectoryHandle | null>(
+  const [connectedDir, setConnectedDir] = useState<ConnectedDirectory | null>(
     null,
   );
   const [existingTitles, setExistingTitles] = useState<string[]>([]);
@@ -450,15 +454,56 @@ export default function App() {
     }
   }, [vaults]);
 
-  // Monitor browser online/offline status
+  // Monitor browser/desktop online-offline status
   useEffect(() => {
+    const syncNetworkStatus = () => {
+      setIsOffline(!navigator.onLine);
+    };
     const onOnline = () => setIsOffline(false);
     const onOffline = () => setIsOffline(true);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('focus', syncNetworkStatus);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('focus', syncNetworkStatus);
+    };
+  }, []);
+
+  // Auto-restore previously linked desktop Obsidian folder across .exe restarts
+  useEffect(() => {
+    let cancelled = false;
+    async function restoreSavedDesktopDir() {
+      if (!window.wikikluisDesktop?.isDesktop) return;
+      let savedPath = '';
+      try {
+        savedPath = localStorage.getItem(STORAGE_KEYS.desktopDirPath) || '';
+      } catch {
+        return;
+      }
+      if (!savedPath) return;
+      const restored = await restoreDesktopDirectory(savedPath);
+      if (!restored || cancelled) return;
+      setConnectedDir(restored);
+      try {
+        const scanned = await rescanConnectedFolder(restored);
+        if (!cancelled) {
+          const destPrefix = useSubfolder
+            ? `${restored.name}/Wikipedia NL/`
+            : `${restored.name}/`;
+          setFolderWarning({
+            kind: 'success',
+            message: `Automatisch gekoppeld aan "${restored.name}" (${scanned.length} bestaande notities gevonden). Opslagmap: "${destPrefix}".`,
+          });
+        }
+      } catch {
+        // Ignore non-fatal rescan errors on startup
+      }
+    }
+    void restoreSavedDesktopDir();
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -854,7 +899,7 @@ export default function App() {
     }
   }
 
-  async function rescanConnectedFolder(handle: FileSystemDirectoryHandle) {
+  async function rescanConnectedFolder(handle: ConnectedDirectory) {
     setIsScanningDir(true);
     setIsAnalyzingVault(true);
     try {
@@ -916,11 +961,18 @@ export default function App() {
     pushToast(`${fileName} gedownload.`);
   }
 
-  async function handleConnectObsidianFolder(): Promise<FileSystemDirectoryHandle | null> {
+  async function handleConnectObsidianFolder(): Promise<ConnectedDirectory | null> {
     setFolderWarning(null);
     try {
       const handle = await pickObsidianDirectory();
       setConnectedDir(handle);
+      if (isDesktopDirectoryHandle(handle)) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.desktopDirPath, handle.path);
+        } catch {
+          // Ignore storage error
+        }
+      }
       const scanned = await rescanConnectedFolder(handle);
       trackAnalyticsEvent('folder_link', `${scanned.length} notities`);
 
@@ -1796,6 +1848,11 @@ export default function App() {
                       setConnectedDir(null);
                       setExistingTitles([]);
                       setFolderWarning(null);
+                      try {
+                        localStorage.removeItem(STORAGE_KEYS.desktopDirPath);
+                      } catch {
+                        // Ignore storage error
+                      }
                       setDashboardAnalytics((prev) =>
                         prev?.sourceKind === 'directory-handle' ? null : prev,
                       );

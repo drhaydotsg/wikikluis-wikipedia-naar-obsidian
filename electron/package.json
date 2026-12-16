@@ -2,7 +2,7 @@
   "name": "wikikluis-desktop",
   "version": "1.0.0",
   "private": true,
-  "description": "WikiKluis Windows desktop-omhulsel (Electron) voor Nederlandse Wikipedia naar Obsidian",
+  "description": "WikiKluis Windows desktop-applicatie (Electron) voor Nederlandse Wikipedia naar Obsidian",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
@@ -20,6 +20,13 @@
       "main.cjs",
       "offline.html",
       "build/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "app-dist",
+        "to": "app-dist",
+        "filter": ["**/*"]
+      }
     ],
     "win": {
       "target": [

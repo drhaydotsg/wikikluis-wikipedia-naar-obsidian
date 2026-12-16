@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WikiKluis — Geen verbinding</title>
+    <title>WikiKluis — Opstartmelding</title>
     <style>
       :root {
         color-scheme: dark;
@@ -20,7 +20,7 @@
         padding: 24px;
       }
       .card {
-        max-width: 520px;
+        max-width: 540px;
         width: 100%;
         background: #181b23;
         border: 1px solid #272d3d;
@@ -38,6 +38,18 @@
         font-size: 14px;
         line-height: 1.6;
         color: #cbd5e1;
+      }
+      .error-box {
+        display: none;
+        background: rgba(127, 29, 29, 0.28);
+        border: 1px solid rgba(248, 113, 113, 0.4);
+        border-radius: 12px;
+        padding: 12px 14px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #fecaca;
+        margin-bottom: 14px;
+        word-break: break-word;
       }
       .notice {
         background: rgba(120, 53, 15, 0.3);
@@ -67,23 +79,32 @@
   </head>
   <body>
     <div class="card">
-      <h1>Geen internetverbinding beschikbaar</h1>
+      <h1>WikiKluis kon het venster niet laden</h1>
       <p>
-        De WikiKluis desktop-app kon de server niet bereiken bij het opstarten.
+        De lokale desktop-app ondervond een probleem bij het laden van de
+        interface.
       </p>
+      <div class="error-box" id="error-box"></div>
       <div class="notice">
-        <strong>Offline-disclaimer:</strong> Voor het opstarten en ophalen van
-        nieuwe Wikipedia NL-artikelen, <em>Vandaag op Wikipedia NL</em> en
-        AI-suggesties is een actieve internetverbinding nodig. Eerder in de app
-        geladen kluizen en lokale Obsidian-mappen blijven wel offline bruikbaar.
+        <strong>Offline-disclaimer:</strong> Eerder opgeslagen kluizen en lokale
+        Obsidian-mappen blijven offline bruikbaar (lezen, zoeken, Studiemodus en
+        exporteren). Voor het ophalen van nieuwe Wikipedia NL-artikelen,
+        <em>Vandaag op Wikipedia NL</em> en onderwerpsuggesties is een actieve
+        internetverbinding nodig.
       </div>
-      <button type="button" id="retry-btn">Opnieuw verbinden</button>
+      <button type="button" id="retry-btn">Opnieuw proberen</button>
     </div>
     <script>
       const params = new URLSearchParams(window.location.search);
       const target = params.get('target');
+      const errorMsg = params.get('error');
+      const errorBox = document.getElementById('error-box');
+      if (errorMsg) {
+        errorBox.textContent = errorMsg;
+        errorBox.style.display = 'block';
+      }
       document.getElementById('retry-btn').addEventListener('click', () => {
-        if (target && /^https?:\/\//i.test(target)) {
+        if (target && /^http:\/\/127\.0\.0\.1:\d+\/?$/i.test(target)) {
           window.location.href = target;
         } else {
           window.location.reload();

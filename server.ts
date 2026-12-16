@@ -28,8 +28,10 @@ import {
   type AnalyticsEventName,
 } from './server/discordAnalytics.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const resolvedDirname =
+  typeof __dirname !== 'undefined'
+    ? __dirname
+    : path.dirname(fileURLToPath(import.meta.url));
 
 const PORT = Number(process.env.PORT || 3000);
 const WIKI_API = 'https://nl.wikipedia.org/w/api.php';
@@ -515,6 +517,122 @@ function formatFriendlyError(err: unknown): string {
   return raw;
 }
 
+async function buildWikipediaFallbackTaxonomy(
+  topic: string,
+  size: VaultSize,
+  breadth: TopicBreadth,
+  wikiHints: string[],
+): Promise<TaxonomyPlan> {
+  const sizeConfig = {
+    compact: {categories: 3, subsPerCat: 2, topicsPerSub: 2},
+    standard: {categories: 4, subsPerCat: 2, topicsPerSub: 3},
+    deep: {categories: 5, subsPerCat: 3, topicsPerSub: 3},
+  }[size];
+
+  const needed =
+    sizeConfig.categories * sizeConfig.subsPerCat * sizeConfig.topicsPerSub;
+
+  const extraSearch = await searchWikiTitles(topic, Math.max(24, needed + 10));
+  const seen = new Set<string>();
+  const pool: string[] = [];
+
+  const combined = [
+    ...(breadth === 'niche' ? wikiHints : [...extraSearch, ...wikiHints]),
+    ...extraSearch,
+  ];
+
+  for (const title of combined) {
+    const clean = title.trim();
+    if (!clean || clean.includes(':') || /^\d{1,4}$/.test(clean)) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pool.push(clean);
+    if (pool.length >= needed + 4) break;
+  }
+
+  // Top up with category searches if pool is still short
+  if (pool.length < needed && pool.length > 0) {
+    const related = await searchWikiTitles(pool[0], needed);
+    for (const title of related) {
+      const clean = title.trim();
+      if (!clean || clean.includes(':')) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        pool.push(clean);
+      }
+      if (pool.length >= needed) break;
+    }
+  }
+
+  const catLabels = [
+    {
+      name: 'Kernbegrippen',
+      desc: `Directe en fundamentele artikelen rondom ${topic}.`,
+      subs: ['Overzicht & Basis', 'Belangrijkste Begrippen', 'Algemene Context'],
+    },
+    {
+      name: 'Verdieping & Thema',
+      desc: `Specifieke deelonderwerpen en achtergronden van ${topic}.`,
+      subs: ['Deelgebieden', 'Bijzondere Aspecten', 'Detailonderwerpen'],
+    },
+    {
+      name: 'Context & Geschiedenis',
+      desc: `Historische en bredere verbanden bij ${topic}.`,
+      subs: ['Ontwikkeling', 'Verwante Onderwerpen', 'Toepassingen'],
+    },
+    {
+      name: 'Praktijk & Varianten',
+      desc: `Praktische voorbeelden en varianten binnen ${topic}.`,
+      subs: ['Voorbeelden', 'Methoden', 'Vormen'],
+    },
+    {
+      name: 'Overige Verbindingen',
+      desc: `Aanvullende Wikipedia-artikelen die raken aan ${topic}.`,
+      subs: ['Aanverwant', 'Extra Bronnen', 'Specifiek'],
+    },
+  ];
+
+  let cursor = 0;
+  const categories: TaxonomyCategory[] = [];
+
+  for (let c = 0; c < sizeConfig.categories; c++) {
+    const template = catLabels[c % catLabels.length];
+    const subcategories: TaxonomySubcategory[] = [];
+
+    for (let s = 0; s < sizeConfig.subsPerCat; s++) {
+      const topics: string[] = [];
+      for (let t = 0; t < sizeConfig.topicsPerSub; t++) {
+        if (cursor < pool.length) {
+          topics.push(pool[cursor]);
+          cursor += 1;
+        }
+      }
+      if (topics.length > 0) {
+        subcategories.push({
+          name: template.subs[s % template.subs.length],
+          description: `${template.subs[s % template.subs.length]} voor ${topic}.`,
+          topics,
+        });
+      }
+    }
+
+    if (subcategories.length > 0) {
+      categories.push({
+        name: template.name,
+        description: template.desc,
+        subcategories,
+      });
+    }
+  }
+
+  return {
+    rootFolder: `Wikipedia - ${sanitizeSegment(topic)}`,
+    categories,
+  };
+}
+
 async function planTaxonomyWithGemini(
   topic: string,
   size: VaultSize,
@@ -530,6 +648,16 @@ async function planTaxonomyWithGemini(
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
+    if (process.env.WIKIKLUIS_DESKTOP === '1') {
+      const fallbackPlan = await buildWikipediaFallbackTaxonomy(
+        topic,
+        size,
+        breadth,
+        wikiHints,
+      );
+      taxonomyCache.set(cacheKey, fallbackPlan);
+      return fallbackPlan;
+    }
     throw new Error(
       'GEMINI_API_KEY ontbreekt op de server. Stel deze in via Settings > Secrets.',
     );
@@ -1072,7 +1200,22 @@ async function fetchDutchOnThisDay(
   return payload;
 }
 
-async function startServer() {
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  distDir?: string;
+  skipViteDev?: boolean;
+}
+
+export interface StartedServer {
+  httpServer: http.Server;
+  port: number;
+  close: () => Promise<void>;
+}
+
+export async function startServer(
+  options: StartServerOptions = {},
+): Promise<StartedServer> {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -1214,6 +1357,31 @@ async function startServer() {
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
+      if (process.env.WIKIKLUIS_DESKTOP === '1') {
+        const excludeSet = new Set(excludeTopics.map((t) => t.toLowerCase()));
+        const rawPool = theme
+          ? await searchWikiTitles(theme, count * 2)
+          : await fetchRandomWikiTitles(count * 3);
+        const topics = rawPool
+          .map((t) => sanitizeSegment(t))
+          .filter(
+            (t) =>
+              t.length >= 3 &&
+              !t.includes(':') &&
+              !/^\d{1,4}$/.test(t) &&
+              !excludeSet.has(t.toLowerCase()),
+          )
+          .slice(0, count);
+        if (topics.length === 0) {
+          res.status(502).json({
+            error:
+              'Kon geen onderwerpen ophalen van nl.wikipedia.org. Controleer je internetverbinding.',
+          });
+          return;
+        }
+        res.json({topics});
+        return;
+      }
       res.status(500).json({
         error:
           'GEMINI_API_KEY ontbreekt op de server. Stel deze in via Settings > Secrets.',
@@ -1781,7 +1949,10 @@ Eisen:
 
   const httpServer = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isProduction =
+    process.env.NODE_ENV === 'production' || Boolean(options.skipViteDev);
+
+  if (!isProduction) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -1793,18 +1964,52 @@ Eisen:
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = options.distDir || path.resolve(resolvedDirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  startHourlyDiscordStatsJob();
+  if (process.env.WIKIKLUIS_DESKTOP !== '1') {
+    startHourlyDiscordStatsJob();
+  }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`WikiKluis server draait op http://0.0.0.0:${PORT}`);
+  const listenPort = options.port ?? PORT;
+  const listenHost = options.host ?? '0.0.0.0';
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      httpServer.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      httpServer.off('error', onError);
+      resolve();
+    };
+    httpServer.once('error', onError);
+    httpServer.once('listening', onListening);
+    httpServer.listen(listenPort, listenHost);
   });
+
+  const addr = httpServer.address();
+  const actualPort =
+    typeof addr === 'object' && addr !== null ? addr.port : listenPort;
+  console.log(`WikiKluis server draait op http://${listenHost}:${actualPort}`);
+
+  return {
+    httpServer,
+    port: actualPort,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        httpServer.close((err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      }),
+  };
 }
 
-startServer();
+if (process.env.WIKIKLUIS_EMBEDDED !== '1') {
+  void startServer();
+}

@@ -2,17 +2,9 @@ name: Bouw Windows .exe (WikiKluis)
 
 on:
   workflow_dispatch:
-    inputs:
-      app_url:
-        description: 'Optionele WikiKluis server-URL (laat leeg voor standaard)'
-        required: false
-        default: ''
   push:
     tags:
       - 'v*'
-    paths:
-      - 'electron/**'
-      - '.github/workflows/build-windows-exe.yml'
 
 permissions:
   contents: write
@@ -29,6 +21,20 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Hoofdproject-dependencies installeren
+        run: npm install
+
+      - name: Frontend (Vite) bouwen
+        run: npm run build
+
+      - name: Lokale server en app-bestanden bundelen voor Windows
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path electron/app-dist | Out-Null
+          npx --no-install esbuild server.ts --bundle --platform=node --format=cjs --target=node20 --external:vite --outfile=electron/app-dist/server.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item -Recurse -Force dist electron/app-dist/dist
 
       - name: Electron-dependencies installeren
         working-directory: electron

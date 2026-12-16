@@ -14,9 +14,11 @@ Met deze configuratie bouw je een volledig zelfstandig Windows-installatiebestan
 Zorg dat **Node.js 20+** is geïnstalleerd en voer in de hoofdmap uit:
 
 ```powershell
-npm install
+npm install --legacy-peer-deps
 npm run build
-npx esbuild server.ts --bundle --platform=node --format=cjs --target=node20 --external:vite --outfile=electron/app-dist/server.cjs
+if (Test-Path electron/app-dist) { Remove-Item -Recurse -Force electron/app-dist }
+New-Item -ItemType Directory -Force -Path electron/app-dist | Out-Null
+npx --no-install esbuild server.ts --bundle --platform=node --format=cjs --target=node20 --external:vite --outfile=electron/app-dist/server.cjs
 Copy-Item -Recurse -Force dist electron/app-dist/dist
 cd electron
 npm install

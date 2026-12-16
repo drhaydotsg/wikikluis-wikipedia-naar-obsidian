@@ -21,6 +21,9 @@
       "offline.html",
       "build/**/*"
     ],
+    "asarUnpack": [
+      "build/**/*"
+    ],
     "extraResources": [
       {
         "from": "app-dist",

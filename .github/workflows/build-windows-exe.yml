@@ -23,7 +23,7 @@ jobs:
           node-version: '22'
 
       - name: Hoofdproject-dependencies installeren
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Frontend (Vite) bouwen
         run: npm run build
@@ -31,6 +31,7 @@ jobs:
       - name: Lokale server en app-bestanden bundelen voor Windows
         shell: pwsh
         run: |
+          if (Test-Path electron/app-dist) { Remove-Item -Recurse -Force electron/app-dist }
           New-Item -ItemType Directory -Force -Path electron/app-dist | Out-Null
           npx --no-install esbuild server.ts --bundle --platform=node --format=cjs --target=node20 --external:vite --outfile=electron/app-dist/server.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

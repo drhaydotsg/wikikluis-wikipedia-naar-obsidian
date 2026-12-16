@@ -108,10 +108,16 @@ function createWindow(startupError = '') {
   // Allow clipboard inside the local embedded origin
   mainWindow.webContents.session.setPermissionRequestHandler(
     (webContents, permission, callback) => {
-      const url = webContents.getURL();
+      let matchesLocal = false;
+      try {
+        matchesLocal =
+          Boolean(localOrigin) &&
+          new URL(webContents.getURL()).origin === localOrigin;
+      } catch {
+        matchesLocal = false;
+      }
       const allowed =
-        Boolean(localOrigin) &&
-        url.startsWith(localOrigin) &&
+        matchesLocal &&
         (permission === 'clipboard-read' ||
           permission === 'clipboard-sanitized-write');
       callback(allowed);
@@ -127,11 +133,15 @@ function createWindow(startupError = '') {
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (
-      (localOrigin && url.startsWith(localOrigin)) ||
-      url.startsWith('file://')
-    ) {
+    if (url.startsWith('file://')) {
       return;
+    }
+    try {
+      if (localOrigin && new URL(url).origin === localOrigin) {
+        return;
+      }
+    } catch {
+      // Block malformed URLs from navigating in-app
     }
     event.preventDefault();
     if (url.startsWith('obsidian://') || isSafeExternalUrl(url)) {
@@ -143,7 +153,15 @@ function createWindow(startupError = '') {
     'did-fail-load',
     (_event, errorCode, errorDescription, validatedURL) => {
       if (errorCode === -3) return; // ERR_ABORTED
-      if (!validatedURL || (localOrigin && validatedURL.startsWith(localOrigin))) {
+      let isLocalTarget = !validatedURL;
+      if (validatedURL && localOrigin) {
+        try {
+          isLocalTarget = new URL(validatedURL).origin === localOrigin;
+        } catch {
+          isLocalTarget = false;
+        }
+      }
+      if (isLocalTarget) {
         loadErrorScreen(
           errorDescription
             ? `Kon lokaal venster niet laden (${errorDescription}).`

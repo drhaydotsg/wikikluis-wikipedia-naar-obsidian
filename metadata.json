@@ -1,0 +1,6 @@
+{
+  "name": "WikiKluis — Wikipedia naar Obsidian",
+  "description": "Zet automatisch Nederlandse Wikipedia-onderwerpen om in een lichte, tekstuele Obsidian-vault met categorieën, subcategorieën en wikilinks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

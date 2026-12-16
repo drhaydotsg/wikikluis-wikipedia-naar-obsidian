@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="nl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WikiKluis — Geen verbinding</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        background: #111318;
+        color: #f1f5f9;
+        padding: 24px;
+      }
+      .card {
+        max-width: 520px;
+        width: 100%;
+        background: #181b23;
+        border: 1px solid #272d3d;
+        border-radius: 16px;
+        padding: 28px;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 700;
+      }
+      p {
+        margin: 0 0 14px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: #cbd5e1;
+      }
+      .notice {
+        background: rgba(120, 53, 15, 0.3);
+        border: 1px solid rgba(217, 119, 6, 0.45);
+        border-radius: 12px;
+        padding: 14px 16px;
+        font-size: 13px;
+        line-height: 1.55;
+        color: #fde68a;
+        margin-bottom: 18px;
+      }
+      button {
+        appearance: none;
+        border: 0;
+        background: #4f46e5;
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 10px 18px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #4338ca;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Geen internetverbinding beschikbaar</h1>
+      <p>
+        De WikiKluis desktop-app kon de server niet bereiken bij het opstarten.
+      </p>
+      <div class="notice">
+        <strong>Offline-disclaimer:</strong> Voor het opstarten en ophalen van
+        nieuwe Wikipedia NL-artikelen, <em>Vandaag op Wikipedia NL</em> en
+        AI-suggesties is een actieve internetverbinding nodig. Eerder in de app
+        geladen kluizen en lokale Obsidian-mappen blijven wel offline bruikbaar.
+      </div>
+      <button type="button" id="retry-btn">Opnieuw verbinden</button>
+    </div>
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const target = params.get('target');
+      document.getElementById('retry-btn').addEventListener('click', () => {
+        if (target && /^https?:\/\//i.test(target)) {
+          window.location.href = target;
+        } else {
+          window.location.reload();
+        }
+      });
+    </script>
+  </body>
+</html>
